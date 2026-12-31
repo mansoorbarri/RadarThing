@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit",
     "test:moderation": "tsx --test convex/moderation.test.ts",
     "test:pro-access": "tsx --test src/lib/proAccess.test.ts src/lib/freeAllowance.test.ts src/lib/flightAccess.test.ts convex/users.test.ts",
+    "test:geofs-links": "tsx --test convex/geofsLinks.test.ts",
     "test:telemetry": "tsx --test convex/telemetry.test.ts"
   },
   "engines": {

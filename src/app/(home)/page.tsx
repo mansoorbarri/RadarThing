@@ -206,8 +206,15 @@ export default function HomePage() {
             </div>
 
             <p className="mt-5 text-sm leading-6 text-amber-200/85">
-              Sign in to your GeoFS account before flying. Flights from
-              signed-out sessions are not shown on the radar.
+              Sign in to your GeoFS account before flying, then press{" "}
+              <Link
+                href="/link"
+                className="font-medium underline underline-offset-4 hover:text-amber-100"
+              >
+                Link account
+              </Link>{" "}
+              in the RadarThing panel once. Flights from signed-out or unlinked
+              sessions are not shown on the radar.
             </p>
             <p className="mt-2 text-sm leading-6 text-white/70">
               On a phone or tablet?{" "}

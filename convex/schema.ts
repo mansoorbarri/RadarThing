@@ -374,6 +374,43 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_googleId", ["googleId"]),
 
+  // GeoFS v4 stopped exposing the pilot's Google ID to the page, so the
+  // userscript links a GeoFS session to a RadarThing account once. Every other
+  // table keeps using the account's googleId, so existing data is unchanged.
+  geofsLinkRequests: defineTable({
+    code: v.string(),
+    // SHA-256 of the secret pilot token the userscript generated.
+    tokenHash: v.string(),
+    geofsId: v.string(),
+    callsign: v.optional(v.string()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_code", ["code"])
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_expiresAt", ["expiresAt"]),
+
+  geofsLinks: defineTable({
+    // The pilot ID used everywhere else is this user's googleId, read fresh on
+    // every lookup so a re-synced or deleted account is never served stale.
+    userId: v.id("users"),
+    geofsId: v.string(),
+    callsign: v.optional(v.string()),
+    tokenHash: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_userId", ["userId"])
+    .index("by_geofsId", ["geofsId"]),
+
+  geofsLinkRates: defineTable({
+    ipHash: v.string(),
+    windowStartedAt: v.number(),
+    attempts: v.number(),
+  })
+    .index("by_ipHash", ["ipHash"])
+    .index("by_windowStartedAt", ["windowStartedAt"]),
+
   acarsRegistrationRates: defineTable({
     ipHash: v.string(),
     windowStartedAt: v.number(),

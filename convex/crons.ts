@@ -16,6 +16,12 @@ crons.interval(
 );
 
 crons.interval(
+  "cleanup expired GeoFS link codes and limits",
+  { minutes: 15 },
+  internal.geofsLinks.cleanupExpired,
+);
+
+crons.interval(
   "refresh today's telemetry activity counts",
   { minutes: 15 },
   internal.telemetry.refreshActivity,

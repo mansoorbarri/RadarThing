@@ -26,12 +26,43 @@
       .slice(0, 4);
   }
 
+  // GeoFS v4 no longer exposes userRecord.googleid; the runtime resolves it
+  // from the pilot's RadarThing link and shares it on window.
+  function geofsGoogleId(g = window.geofs) {
+    const legacy = g?.userRecord?.googleid;
+    if (legacy) return String(legacy);
+    return typeof window.__radarThingPilotGoogleId === "function"
+      ? window.__radarThingPilotGoogleId() || ""
+      : "";
+  }
+
   function getUserIdentifier(geofs = window.geofs) {
     return (
-      geofs?.userRecord?.googleid ||
-      sanitizeCallsign(geofs?.userRecord?.callsign)
+      geofsGoogleId(geofs) || sanitizeCallsign(geofs?.userRecord?.callsign)
     );
   }
+
+  // The pilot ID a flight started with stays fixed until it ends, so linking
+  // GeoFS mid-flight doesn't split one flight across two IDs or leave it
+  // impossible to end.
+  let flightIdentity = null;
+
+  function liveIdentity(geofs = window.geofs) {
+    return {
+      id: getUserIdentifier(geofs),
+      googleId: geofsGoogleId(geofs) || null,
+    };
+  }
+
+  function currentFlightIdentity(geofs = window.geofs) {
+    if (!flightIdentity?.id) flightIdentity = liveIdentity(geofs);
+    return flightIdentity.id ? flightIdentity : liveIdentity(geofs);
+  }
+
+  // The runtime (ACARS, callsign clash check) must follow the same ID as the
+  // positions while a flight is tracked.
+  window.__radarThingFlightIdentity = () =>
+    info.active && flightIdentity?.id ? { ...flightIdentity } : null;
 
   function getErrorDiagnostics(error) {
     return {
@@ -502,6 +533,7 @@
       sqk: sanitizeSquawk(e.detail?.sqk),
     };
     if (info.active && !wasActive) {
+      flightIdentity = liveIdentity();
       activatedAt = Date.now();
       consecutiveSendFailures = 0;
       nextSendAllowedAt = 0;
@@ -540,7 +572,8 @@
       return;
     }
 
-    const id = getUserIdentifier(geofs);
+    const ending = currentFlightIdentity(geofs);
+    const { id, googleId } = ending;
     if (!id) {
       console.warn("[RadarThing] Cannot end flight - no id");
       report(
@@ -558,11 +591,13 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: id,
-          googleId: geofs.userRecord.googleid || null,
+          googleId,
         }),
       });
 
       if (res.ok) {
+        // Kept until now so a retried end targets the same flight.
+        if (flightIdentity === ending && !info.active) flightIdentity = null;
         const data = await res.json();
         if (data.finalized) {
           console.log(`[RadarThing] Flight ended and saved: ${data.flightNo}`);
@@ -664,9 +699,10 @@
         console.warn("[RadarThing] Failed to export flight plan", error);
       }
 
+      const pilot = currentFlightIdentity(geofs);
       const payload = {
-        id: getUserIdentifier(geofs),
-        googleId: geofs?.userRecord?.googleid || null,
+        id: pilot.id,
+        googleId: pilot.googleId,
         source: "radarthing",
         callsign: sanitizeCallsign(geofs?.userRecord?.callsign),
         type: inst.aircraftRecord?.name || "Unknown",

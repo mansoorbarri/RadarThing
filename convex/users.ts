@@ -706,6 +706,11 @@ export const softDelete = mutation({
         deletedAt: Date.now(),
         role: "FREE",
       });
+      const links = await ctx.db
+        .query("geofsLinks")
+        .withIndex("by_userId", (q) => q.eq("userId", user._id))
+        .collect();
+      for (const link of links) await ctx.db.delete(link._id);
     }
   },
 });
