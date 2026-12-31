@@ -59,6 +59,11 @@
     return flightIdentity.id ? flightIdentity : liveIdentity(geofs);
   }
 
+  // The runtime (ACARS, callsign clash check) must follow the same ID as the
+  // positions while a flight is tracked.
+  window.__radarThingFlightIdentity = () =>
+    info.active && flightIdentity?.id ? { ...flightIdentity } : null;
+
   function getErrorDiagnostics(error) {
     return {
       name: error?.name || null,
@@ -567,8 +572,8 @@
       return;
     }
 
-    const { id, googleId } = currentFlightIdentity(geofs);
-    flightIdentity = null;
+    const ending = currentFlightIdentity(geofs);
+    const { id, googleId } = ending;
     if (!id) {
       console.warn("[RadarThing] Cannot end flight - no id");
       report(
@@ -591,6 +596,8 @@
       });
 
       if (res.ok) {
+        // Kept until now so a retried end targets the same flight.
+        if (flightIdentity === ending && !info.active) flightIdentity = null;
         const data = await res.json();
         if (data.finalized) {
           console.log(`[RadarThing] Flight ended and saved: ${data.flightNo}`);

@@ -214,6 +214,9 @@
   let pilotLink = { status: "unknown", code: "", expiresAt: 0 };
   let pilotIdentityCheckedAt = 0;
   let pilotIdentityInFlight = null;
+  let pilotIdentityInFlightAccount = "";
+  // Bumped when a link code is requested, so an older lookup can't wipe it.
+  let pilotIdentityGeneration = 0;
 
   function geofsAccountId() {
     const id = String(window.geofs?.userRecord?.id ?? "");
@@ -341,10 +344,16 @@
     const accountId = geofsAccountId();
     if (!accountId || window.geofs?.userRecord?.googleid)
       return Promise.resolve();
-    if (pilotIdentityInFlight) return pilotIdentityInFlight;
+    if (pilotIdentityInFlight && pilotIdentityInFlightAccount === accountId)
+      return pilotIdentityInFlight;
     pilotIdentityCheckedAt = Date.now();
-    pilotIdentityInFlight = pilotIdentityRequest(accountId)
-      .then((data) => applyPilotIdentity(accountId, data))
+    const generation = pilotIdentityGeneration;
+    pilotIdentityInFlightAccount = accountId;
+    const request = pilotIdentityRequest(accountId)
+      .then((data) => {
+        if (generation === pilotIdentityGeneration)
+          applyPilotIdentity(accountId, data);
+      })
       .catch(() => {
         // Never leave the panel stuck on "Checking…" when we can't reach the
         // site; offer linking instead. A cached link is kept as it was.
@@ -354,9 +363,13 @@
         }
       })
       .finally(() => {
-        pilotIdentityInFlight = null;
+        if (pilotIdentityInFlight === request) {
+          pilotIdentityInFlight = null;
+          pilotIdentityInFlightAccount = "";
+        }
       });
-    return pilotIdentityInFlight;
+    pilotIdentityInFlight = request;
+    return request;
   }
 
   let pilotAccountSeen = "";
@@ -389,6 +402,7 @@
     const accountId = geofsAccountId();
     if (!accountId) return;
     const linkWindow = window.open("about:blank", "_blank");
+    pilotIdentityGeneration += 1;
     try {
       const data = await pilotIdentityRequest(accountId, {
         method: "POST",
@@ -424,8 +438,18 @@
       : clean;
   }
 
+  // While tracking, the ID the flight started with (kept by userscript.js).
+  function activeFlightIdentity() {
+    try {
+      return window.__radarThingFlightIdentity?.() || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function acarsPilotId() {
-    const id = geofsGoogleId();
+    const flight = activeFlightIdentity();
+    const id = flight ? String(flight.googleId || "") : geofsGoogleId();
     return /^\d{8,32}$/.test(id) ? id : "";
   }
 
@@ -3734,7 +3758,10 @@
       const wasTracking = isTracking;
       let closedDeferredLeg = false;
       try {
-        const myId = geofsGoogleId() || geofs?.userRecord?.callsign;
+        const myId =
+          (isTracking && activeFlightIdentity()?.id) ||
+          geofsGoogleId() ||
+          geofs?.userRecord?.callsign;
         const available = await checkFlightNoAvailable(flt, myId);
         if (!available) {
           setFormError(
