@@ -26,10 +26,19 @@
       .slice(0, 4);
   }
 
+  // GeoFS v4 no longer exposes userRecord.googleid; the runtime resolves it
+  // from the pilot's RadarThing link and shares it on window.
+  function geofsGoogleId(g = window.geofs) {
+    const legacy = g?.userRecord?.googleid;
+    if (legacy) return String(legacy);
+    return typeof window.__radarThingPilotGoogleId === "function"
+      ? window.__radarThingPilotGoogleId() || ""
+      : "";
+  }
+
   function getUserIdentifier(geofs = window.geofs) {
     return (
-      geofs?.userRecord?.googleid ||
-      sanitizeCallsign(geofs?.userRecord?.callsign)
+      geofsGoogleId(geofs) || sanitizeCallsign(geofs?.userRecord?.callsign)
     );
   }
 
@@ -558,7 +567,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: id,
-          googleId: geofs.userRecord.googleid || null,
+          googleId: geofsGoogleId() || null,
         }),
       });
 
@@ -666,7 +675,7 @@
 
       const payload = {
         id: getUserIdentifier(geofs),
-        googleId: geofs?.userRecord?.googleid || null,
+        googleId: geofsGoogleId(geofs) || null,
         source: "radarthing",
         callsign: sanitizeCallsign(geofs?.userRecord?.callsign),
         type: inst.aircraftRecord?.name || "Unknown",

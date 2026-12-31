@@ -117,7 +117,7 @@
         body: JSON.stringify({
           action: "decline",
           googleId,
-          currentId: geofs?.userRecord?.googleid || geofs?.userRecord?.callsign,
+          currentId: geofsGoogleId() || geofs?.userRecord?.callsign,
         }),
       });
     } catch (_) {
@@ -199,8 +199,230 @@
   let acarsFlightQueue = Promise.resolve();
   let acarsRetryAfter = 0;
 
+  // ==========================================
+  // Pilot identity
+  // ==========================================
+  // Flights, ACARS, Pro and moderation are all keyed by the pilot's Google ID.
+  // GeoFS v4 no longer puts it on the page (userRecord only has the numeric
+  // GeoFS account id), so the pilot links this browser to their RadarThing
+  // account once and we swap a secret pilot token for that Google ID.
+  const PILOT_IDENTITY_API = "https://radarthing.com/api/userscript/identity";
+  const LINK_PAGE_URL = "https://radarthing.com/link";
+  const PILOT_IDENTITY_REFRESH_MS = 5 * 60_000;
+  const PILOT_LINK_POLL_MS = 3000;
+  let pilotIdentity = { geofsId: "", googleId: "", discordUsername: null };
+  let pilotLink = { status: "unknown", code: "", expiresAt: 0 };
+  let pilotIdentityCheckedAt = 0;
+  let pilotIdentityInFlight = null;
+
+  function geofsAccountId() {
+    const id = String(window.geofs?.userRecord?.id ?? "");
+    return /^\d{1,12}$/.test(id) && id !== "0" ? id : "";
+  }
+
+  function geofsGoogleId() {
+    const legacy = window.geofs?.userRecord?.googleid;
+    if (legacy) return String(legacy);
+    const accountId = geofsAccountId();
+    return accountId && pilotIdentity.geofsId === accountId
+      ? pilotIdentity.googleId
+      : "";
+  }
+  // userscript.js is a separate scope in the bundle and reads it from here.
+  window.__radarThingPilotGoogleId = geofsGoogleId;
+
+  function pilotTokenFor(accountId) {
+    const key = `radarthing-pilot-token-${accountId}`;
+    try {
+      let token = localStorage.getItem(key);
+      if (!/^[a-f0-9]{64}$/.test(token || "")) {
+        const bytes = crypto.getRandomValues(new Uint8Array(32));
+        token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+          "",
+        );
+        localStorage.setItem(key, token);
+      }
+      return token;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function pilotIdentityCacheKey(accountId) {
+    return `radarthing-pilot-identity-${accountId}`;
+  }
+
+  // Use the last known link straight away so a reload doesn't fly anonymous
+  // while the first identity check is still in flight.
+  function loadCachedPilotIdentity(accountId) {
+    try {
+      const cached = JSON.parse(
+        localStorage.getItem(pilotIdentityCacheKey(accountId)) || "null",
+      );
+      if (cached && /^\d{8,32}$/.test(cached.googleId || "")) {
+        pilotIdentity = {
+          geofsId: accountId,
+          googleId: cached.googleId,
+          discordUsername: cached.discordUsername || null,
+        };
+        pilotLink = { status: "linked", code: "", expiresAt: 0 };
+        return;
+      }
+    } catch (_) {}
+    pilotIdentity = { geofsId: accountId, googleId: "", discordUsername: null };
+    pilotLink = { status: "unknown", code: "", expiresAt: 0 };
+  }
+
+  function applyPilotIdentity(accountId, data) {
+    if (accountId !== geofsAccountId()) return;
+    if (data?.status === "linked" && /^\d{8,32}$/.test(data.googleId || "")) {
+      pilotIdentity = {
+        geofsId: accountId,
+        googleId: data.googleId,
+        discordUsername: data.discordUsername || null,
+      };
+      pilotLink = { status: "linked", code: "", expiresAt: 0 };
+      try {
+        localStorage.setItem(
+          pilotIdentityCacheKey(accountId),
+          JSON.stringify({
+            googleId: data.googleId,
+            discordUsername: data.discordUsername || null,
+          }),
+        );
+      } catch (_) {}
+    } else {
+      pilotIdentity = {
+        geofsId: accountId,
+        googleId: "",
+        discordUsername: null,
+      };
+      pilotLink =
+        data?.status === "pending"
+          ? { status: "pending", code: data.code, expiresAt: data.expiresAt }
+          : { status: "none", code: "", expiresAt: 0 };
+      try {
+        localStorage.removeItem(pilotIdentityCacheKey(accountId));
+      } catch (_) {}
+    }
+    updateSignInNotice();
+  }
+
+  async function pilotIdentityRequest(accountId, options = {}) {
+    const token = pilotTokenFor(accountId);
+    if (!token) throw new Error("Browser storage is unavailable");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    try {
+      const response = await fetch(PILOT_IDENTITY_API, {
+        ...options,
+        cache: "no-store",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "GeoFS-RadarThing",
+          "X-RadarThing-Pilot-Token": token,
+        },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok)
+        throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  // Network trouble keeps whatever identity we already had.
+  function refreshPilotIdentity() {
+    const accountId = geofsAccountId();
+    if (!accountId || window.geofs?.userRecord?.googleid)
+      return Promise.resolve();
+    if (pilotIdentityInFlight) return pilotIdentityInFlight;
+    pilotIdentityCheckedAt = Date.now();
+    pilotIdentityInFlight = pilotIdentityRequest(accountId)
+      .then((data) => applyPilotIdentity(accountId, data))
+      .catch(() => {
+        // Never leave the panel stuck on "Checking…" when we can't reach the
+        // site; offer linking instead. A cached link is kept as it was.
+        if (pilotLink.status === "unknown" && accountId === geofsAccountId()) {
+          pilotLink = { status: "none", code: "", expiresAt: 0 };
+          updateSignInNotice();
+        }
+      })
+      .finally(() => {
+        pilotIdentityInFlight = null;
+      });
+    return pilotIdentityInFlight;
+  }
+
+  let pilotAccountSeen = "";
+  function tickPilotIdentity() {
+    const accountId = geofsAccountId();
+    if (accountId !== pilotAccountSeen) {
+      pilotAccountSeen = accountId;
+      if (accountId) loadCachedPilotIdentity(accountId);
+      else {
+        pilotIdentity = { geofsId: "", googleId: "", discordUsername: null };
+        pilotLink = { status: "unknown", code: "", expiresAt: 0 };
+      }
+      pilotIdentityCheckedAt = 0;
+      updateSignInNotice();
+    }
+    if (!accountId) return;
+    if (pilotLink.status === "pending" && Date.now() > pilotLink.expiresAt) {
+      pilotLink = { status: "none", code: "", expiresAt: 0 };
+      updateSignInNotice();
+    }
+    const interval =
+      pilotLink.status === "pending"
+        ? PILOT_LINK_POLL_MS
+        : PILOT_IDENTITY_REFRESH_MS;
+    if (Date.now() - pilotIdentityCheckedAt >= interval)
+      void refreshPilotIdentity();
+  }
+
+  async function startPilotLink() {
+    const accountId = geofsAccountId();
+    if (!accountId) return;
+    const linkWindow = window.open("about:blank", "_blank");
+    try {
+      const data = await pilotIdentityRequest(accountId, {
+        method: "POST",
+        body: JSON.stringify({
+          geofsId: accountId,
+          callsign: window.geofs?.userRecord?.callsign || "",
+        }),
+      });
+      if (data.status === "linked") {
+        linkWindow?.close();
+        await refreshPilotIdentity();
+        return;
+      }
+      applyPilotIdentity(accountId, data);
+      const url = `${LINK_PAGE_URL}?code=${encodeURIComponent(data.code)}`;
+      if (linkWindow) linkWindow.location.href = url;
+    } catch (error) {
+      linkWindow?.close();
+      showToast(
+        `Couldn't start linking${error?.message ? `: ${error.message}` : ""}`,
+        true,
+      );
+    }
+  }
+
+  // Pick up a cached link before anything sends a position or checks access.
+  tickPilotIdentity();
+
+  function formatLinkCode(code) {
+    const clean = String(code || "");
+    return clean.length === 8
+      ? `${clean.slice(0, 4)}-${clean.slice(4)}`
+      : clean;
+  }
+
   function acarsPilotId() {
-    const id = String(window.geofs?.userRecord?.googleid || "");
+    const id = geofsGoogleId();
     return /^\d{8,32}$/.test(id) ? id : "";
   }
 
@@ -963,7 +1185,9 @@
   // Free pilots can only start a flight while an admin has an event live.
   // Fails open: if RadarThing can't be reached, the flight still starts.
   async function checkFlightStartAccess() {
-    const googleId = geofs?.userRecord?.googleid;
+    // The first identity check may still be running right after a reload.
+    if (geofsAccountId() && !geofsGoogleId()) await refreshPilotIdentity();
+    const googleId = geofsGoogleId();
     const query = googleId ? `?googleId=${encodeURIComponent(googleId)}` : "";
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -1306,7 +1530,31 @@
     const notice = document.getElementById(SIGN_IN_NOTICE_ID);
     if (!notice) return;
 
-    notice.style.display = geofs?.userRecord?.googleid ? "none" : "block";
+    const text = notice.querySelector("[data-notice-text]");
+    const action = notice.querySelector("[data-notice-action]");
+    let message = "";
+    let actionLabel = "";
+    if (geofsGoogleId()) {
+      message = "";
+    } else if (!geofsAccountId()) {
+      message =
+        "Sign in to GeoFS to appear on the radar. Signed-out flights are not shown.";
+    } else if (pilotLink.status === "pending") {
+      message = `Enter code ${formatLinkCode(pilotLink.code)} at radarthing.com/link to finish linking.`;
+      actionLabel = "Open link page";
+    } else if (pilotLink.status === "unknown") {
+      message = "Checking your RadarThing link…";
+    } else {
+      message =
+        "Link GeoFS to your RadarThing account to appear on the radar and keep your history, ACARS and Pro.";
+      actionLabel = "Link account";
+    }
+    notice.style.display = message ? "block" : "none";
+    if (text) text.textContent = message;
+    if (action) {
+      action.textContent = actionLabel;
+      action.style.display = actionLabel ? "inline-block" : "none";
+    }
   }
 
   function fillFlightForm(detail) {
@@ -1614,7 +1862,7 @@
   }
 
   async function maybePromptToResumeFlight() {
-    if (resumePromptResolved || !geofs?.userRecord?.googleid) return;
+    if (resumePromptResolved || !geofsGoogleId()) return;
 
     const hasFilledFlightInfo = Boolean(
       document.getElementById(DEP_INPUT_ID)?.value.trim() ||
@@ -1623,7 +1871,7 @@
     );
 
     try {
-      const googleId = String(geofs.userRecord.googleid);
+      const googleId = geofsGoogleId();
       const res = await fetch(
         `${RESUME_FLIGHT_API}?googleId=${encodeURIComponent(googleId)}`,
       );
@@ -1661,7 +1909,7 @@
         body: JSON.stringify({
           action: shouldResume ? "claim" : "decline",
           googleId,
-          currentId: geofs.userRecord.googleid || geofs.userRecord.callsign,
+          currentId: geofsGoogleId() || geofs.userRecord.callsign,
         }),
       });
 
@@ -1719,7 +1967,7 @@
     const maxAttempts = 6;
     const tick = () => {
       if (resumePromptResolved) return;
-      if (!geofs?.userRecord?.googleid) {
+      if (!geofsGoogleId()) {
         setTimeout(tick, 3000);
         return;
       }
@@ -3109,7 +3357,19 @@
         line-height:1.45;
         color:#fcd34d;
       ">
-        Sign in to GeoFS to appear on the radar. Signed-out flights are not shown.
+        <span data-notice-text>Sign in to GeoFS to appear on the radar. Signed-out flights are not shown.</span>
+        <button type="button" data-notice-action style="
+          display:none;
+          margin:6px auto 0;
+          padding:4px 10px;
+          border:1px solid rgba(252,211,77,0.4);
+          border-radius:8px;
+          background:rgba(252,211,77,0.1);
+          color:#fcd34d;
+          font-size:11px;
+          font-weight:700;
+          cursor:pointer;
+        "></button>
       </p>
 
       <section id="${ACARS_PANEL_ID}" style="display:none; margin-top:10px; border-top:1px solid rgba(255,255,255,0.08); padding-top:10px;">
@@ -3183,6 +3443,16 @@
     clampFlightUiToViewport();
     makeFlightUiMovable();
     updateSignInNotice();
+    flightUI
+      .querySelector(`#${SIGN_IN_NOTICE_ID} [data-notice-action]`)
+      ?.addEventListener("click", () => {
+        if (pilotLink.status === "pending" && pilotLink.code)
+          window.open(
+            `${LINK_PAGE_URL}?code=${encodeURIComponent(pilotLink.code)}`,
+            "_blank",
+          );
+        else void startPilotLink();
+      });
     updateAcarsAvailability();
     document
       .getElementById(ACARS_PUBLISH_ID)
@@ -3461,7 +3731,7 @@
       const wasTracking = isTracking;
       let closedDeferredLeg = false;
       try {
-        const myId = geofs?.userRecord?.googleid || geofs?.userRecord?.callsign;
+        const myId = geofsGoogleId() || geofs?.userRecord?.callsign;
         const available = await checkFlightNoAvailable(flt, myId);
         if (!available) {
           setFormError(
@@ -4544,7 +4814,9 @@
   setupChartZoomHandlers();
   startResumePromptPolling();
   setInterval(syncFlightPlan, 3000);
+  tickPilotIdentity();
   setInterval(() => {
+    tickPilotIdentity();
     updateSignInNotice();
     const googleId = acarsPilotId();
     if (

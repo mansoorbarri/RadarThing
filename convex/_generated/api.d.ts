@@ -18,6 +18,7 @@ import type * as challenges from "../challenges.js";
 import type * as crons from "../crons.js";
 import type * as flights from "../flights.js";
 import type * as freeUsage from "../freeUsage.js";
+import type * as geofsLinks from "../geofsLinks.js";
 import type * as lib_activeFlightRoutes from "../lib/activeFlightRoutes.js";
 import type * as lib_airlineCodes from "../lib/airlineCodes.js";
 import type * as lib_auth from "../lib/auth.js";
@@ -54,6 +55,7 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   flights: typeof flights;
   freeUsage: typeof freeUsage;
+  geofsLinks: typeof geofsLinks;
   "lib/activeFlightRoutes": typeof lib_activeFlightRoutes;
   "lib/airlineCodes": typeof lib_airlineCodes;
   "lib/auth": typeof lib_auth;
