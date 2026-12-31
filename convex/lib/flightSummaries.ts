@@ -5,7 +5,7 @@ import {
 
 export async function collectFlightSummaries<
   Flight extends { routeData?: unknown },
->(flights: AsyncIterable<Flight>, includeDistance = true) {
+>(flights: AsyncIterable<Flight> | Iterable<Flight>, includeDistance = true) {
   const summaries = [];
   for await (const flight of flights) {
     const { routeData, ...summary } = flight;

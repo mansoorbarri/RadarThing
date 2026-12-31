@@ -1052,6 +1052,11 @@ export const listActiveUserIdsForStatsBackfill = query({
 });
 
 // Get user stats by Clerk ID
+// Totals and streaks come from userStats. Reading every flight (each carries
+// its full routeData) blew the 1s query limit for busy pilots, so the top
+// aircraft/routes/airports lists are built from recent flights only.
+const STATS_RECENT_FLIGHT_LIMIT = 100;
+
 export const getStatsByClerkId = query({
   args: { clerkId: v.string() },
   handler: async (ctx, args) => {
@@ -1067,12 +1072,12 @@ export const getStatsByClerkId = query({
       .withIndex("by_userId", (q) => q.eq("userId", user._id))
       .first();
 
-    const flights = await collectFlightSummaries(
-      ctx.db
-        .query("flights")
-        .withIndex("by_userId", (q) => q.eq("userId", user._id)),
-      !stats,
-    );
+    const recentFlights = await ctx.db
+      .query("flights")
+      .withIndex("by_userId_startTime", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(STATS_RECENT_FLIGHT_LIMIT);
+    const flights = await collectFlightSummaries(recentFlights, !stats);
     const eligibleFlights = flights.filter(isFlightStatsEligible);
 
     // Calculate stats
@@ -1315,12 +1320,12 @@ export const getStatsById = query({
       .withIndex("by_userId", (q) => q.eq("userId", user._id))
       .first();
 
-    const flights = await collectFlightSummaries(
-      ctx.db
-        .query("flights")
-        .withIndex("by_userId", (q) => q.eq("userId", user._id)),
-      !stats,
-    );
+    const recentFlights = await ctx.db
+      .query("flights")
+      .withIndex("by_userId_startTime", (q) => q.eq("userId", user._id))
+      .order("desc")
+      .take(STATS_RECENT_FLIGHT_LIMIT);
+    const flights = await collectFlightSummaries(recentFlights, !stats);
     const eligibleFlights = flights.filter(isFlightStatsEligible);
 
     // Calculate stats

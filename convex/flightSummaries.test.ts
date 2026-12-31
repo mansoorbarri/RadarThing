@@ -50,6 +50,8 @@ function mockContext(flights = [flight], role = "PRO", stats: unknown = null) {
             return this;
           },
           first: async () => Promise.resolve(table === "users" ? user : stats),
+          take: async (count: number) =>
+            Promise.resolve(flights.slice(0, count)),
           collect() {
             throw new Error("Flight queries must not collect route traces");
           },
