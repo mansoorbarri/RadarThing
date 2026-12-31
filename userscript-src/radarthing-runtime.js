@@ -217,6 +217,9 @@
   let pilotIdentityInFlightAccount = "";
   // Bumped when a link code is requested, so an older lookup can't wipe it.
   let pilotIdentityGeneration = 0;
+  let pilotIdentityInFlightGeneration = -1;
+  // True while a link code is being created; lookups wait until it's done.
+  let pilotLinkStarting = false;
 
   function geofsAccountId() {
     const id = String(window.geofs?.userRecord?.id ?? "");
@@ -344,11 +347,17 @@
     const accountId = geofsAccountId();
     if (!accountId || window.geofs?.userRecord?.googleid)
       return Promise.resolve();
-    if (pilotIdentityInFlight && pilotIdentityInFlightAccount === accountId)
+    if (pilotLinkStarting) return Promise.resolve();
+    if (
+      pilotIdentityInFlight &&
+      pilotIdentityInFlightAccount === accountId &&
+      pilotIdentityInFlightGeneration === pilotIdentityGeneration
+    )
       return pilotIdentityInFlight;
     pilotIdentityCheckedAt = Date.now();
     const generation = pilotIdentityGeneration;
     pilotIdentityInFlightAccount = accountId;
+    pilotIdentityInFlightGeneration = generation;
     const request = pilotIdentityRequest(accountId)
       .then((data) => {
         if (generation === pilotIdentityGeneration)
@@ -366,6 +375,7 @@
         if (pilotIdentityInFlight === request) {
           pilotIdentityInFlight = null;
           pilotIdentityInFlightAccount = "";
+          pilotIdentityInFlightGeneration = -1;
         }
       });
     pilotIdentityInFlight = request;
@@ -400,9 +410,16 @@
 
   async function startPilotLink() {
     const accountId = geofsAccountId();
-    if (!accountId) return;
+    if (!accountId || pilotLinkStarting) return;
     const linkWindow = window.open("about:blank", "_blank");
+    // Invalidate any lookup already running and hold new ones until the code
+    // exists, so a stale "none" can't replace it.
     pilotIdentityGeneration += 1;
+    pilotLinkStarting = true;
+    const action = document.querySelector(
+      `#${SIGN_IN_NOTICE_ID} [data-notice-action]`,
+    );
+    if (action) action.disabled = true;
     try {
       const data = await pilotIdentityRequest(accountId, {
         method: "POST",
@@ -411,12 +428,14 @@
           callsign: window.geofs?.userRecord?.callsign || "",
         }),
       });
+      pilotLinkStarting = false;
       if (data.status === "linked") {
         linkWindow?.close();
         await refreshPilotIdentity();
         return;
       }
       applyPilotIdentity(accountId, data);
+      if (accountId === geofsAccountId()) pilotIdentityCheckedAt = Date.now();
       const url = `${LINK_PAGE_URL}?code=${encodeURIComponent(data.code)}`;
       if (linkWindow) linkWindow.location.href = url;
     } catch (error) {
@@ -425,6 +444,9 @@
         `Couldn't start linking${error?.message ? `: ${error.message}` : ""}`,
         true,
       );
+    } finally {
+      pilotLinkStarting = false;
+      if (action) action.disabled = false;
     }
   }
 
@@ -1889,7 +1911,9 @@
   }
 
   async function maybePromptToResumeFlight() {
-    if (resumePromptResolved || !geofsGoogleId()) return;
+    // A flight already being tracked keeps its own ID; resuming another
+    // session under a newly linked ID would split it.
+    if (resumePromptResolved || isTracking || !geofsGoogleId()) return;
 
     const hasFilledFlightInfo = Boolean(
       document.getElementById(DEP_INPUT_ID)?.value.trim() ||
