@@ -42,6 +42,23 @@
     );
   }
 
+  // The pilot ID a flight started with stays fixed until it ends, so linking
+  // GeoFS mid-flight doesn't split one flight across two IDs or leave it
+  // impossible to end.
+  let flightIdentity = null;
+
+  function liveIdentity(geofs = window.geofs) {
+    return {
+      id: getUserIdentifier(geofs),
+      googleId: geofsGoogleId(geofs) || null,
+    };
+  }
+
+  function currentFlightIdentity(geofs = window.geofs) {
+    if (!flightIdentity?.id) flightIdentity = liveIdentity(geofs);
+    return flightIdentity.id ? flightIdentity : liveIdentity(geofs);
+  }
+
   function getErrorDiagnostics(error) {
     return {
       name: error?.name || null,
@@ -511,6 +528,7 @@
       sqk: sanitizeSquawk(e.detail?.sqk),
     };
     if (info.active && !wasActive) {
+      flightIdentity = liveIdentity();
       activatedAt = Date.now();
       consecutiveSendFailures = 0;
       nextSendAllowedAt = 0;
@@ -549,7 +567,8 @@
       return;
     }
 
-    const id = getUserIdentifier(geofs);
+    const { id, googleId } = currentFlightIdentity(geofs);
+    flightIdentity = null;
     if (!id) {
       console.warn("[RadarThing] Cannot end flight - no id");
       report(
@@ -567,7 +586,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: id,
-          googleId: geofsGoogleId() || null,
+          googleId,
         }),
       });
 
@@ -673,9 +692,10 @@
         console.warn("[RadarThing] Failed to export flight plan", error);
       }
 
+      const pilot = currentFlightIdentity(geofs);
       const payload = {
-        id: getUserIdentifier(geofs),
-        googleId: geofsGoogleId(geofs) || null,
+        id: pilot.id,
+        googleId: pilot.googleId,
         source: "radarthing",
         callsign: sanitizeCallsign(geofs?.userRecord?.callsign),
         type: inst.aircraftRecord?.name || "Unknown",

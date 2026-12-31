@@ -275,6 +275,9 @@
 
   function applyPilotIdentity(accountId, data) {
     if (accountId !== geofsAccountId()) return;
+    // Tokens are per GeoFS account; never take a link made for another one.
+    if (data?.status === "linked" && String(data.geofsId) !== accountId)
+      data = { status: "none" };
     if (data?.status === "linked" && /^\d{8,32}$/.test(data.googleId || "")) {
       pilotIdentity = {
         geofsId: accountId,
