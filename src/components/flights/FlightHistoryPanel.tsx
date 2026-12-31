@@ -381,7 +381,10 @@ export function FlightHistoryPanel({
                     </p>
                     <p className="mt-1 font-mono text-[11px] tracking-wide text-slate-400 uppercase">
                       {canAccessFullHistory
-                        ? `${totalRecordedFlights} total recorded flights`
+                        ? (historyPage?.flights.length ?? 0) <
+                          totalRecordedFlights
+                          ? `Latest ${historyPage?.flights.length ?? 0} of ${totalRecordedFlights} recorded flights`
+                          : `${totalRecordedFlights} total recorded flights`
                         : `Free includes the latest ${FREE_RECENT_FLIGHTS_LIMIT} flights`}
                     </p>
                   </div>

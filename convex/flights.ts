@@ -1151,6 +1151,10 @@ export const getStatsByClerkId = query({
   },
 });
 
+// The history panel pages and searches on the client, over this many of the
+// pilot's most recent flights.
+const FULL_HISTORY_READ_LIMIT = 200;
+
 export const getFlightHistoryPage = query({
   args: {
     userId: v.id("users"),
@@ -1177,19 +1181,34 @@ export const getFlightHistoryPage = query({
     const viewer = await getCurrentViewer(ctx);
     const canAccessFullHistory = canViewerAccessFullFlightHistory(viewer);
 
-    const allFlights = await collectFlightSummaries(
-      ctx.db
+    // Every flight carries its full routeData (~25 KB), so reading a busy
+    // pilot's whole history blew the 1s query limit. Read only what can be
+    // shown, and take the total from userStats. One extra row tells a free
+    // viewer whether older flights exist when there's no userStats row yet.
+    const readLimit = canAccessFullHistory
+      ? FULL_HISTORY_READ_LIMIT
+      : FREE_RECENT_FLIGHTS_LIMIT + 1;
+    const recentFlights = await collectFlightSummaries(
+      await ctx.db
         .query("flights")
         .withIndex("by_userId_startTime", (q) => q.eq("userId", args.userId))
-        .order("desc"),
+        .order("desc")
+        .take(readLimit),
       false,
     );
+    const stats = await ctx.db
+      .query("userStats")
+      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .first();
 
-    const totalRecordedFlights = allFlights.length;
+    const totalRecordedFlights = Math.max(
+      stats?.totalFlights ?? 0,
+      recentFlights.length,
+    );
     const flights = (
       canAccessFullHistory
-        ? allFlights
-        : allFlights.slice(0, FREE_RECENT_FLIGHTS_LIMIT)
+        ? recentFlights
+        : recentFlights.slice(0, FREE_RECENT_FLIGHTS_LIMIT)
     ).map(serializeFlightHistoryFlight);
 
     return {

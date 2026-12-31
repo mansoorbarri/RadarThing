@@ -195,7 +195,9 @@ test("history keeps PRO access, free limits and counts without returning routes"
       flights: { id: string; hasRouteData: boolean }[];
       totalRecordedFlights: number;
       hiddenFlightCount: number;
-    }>(getFlightHistoryPage, mockContext(flights, role), { userId: "user-1" });
+    }>(getFlightHistoryPage, mockContext(flights, role, { totalFlights: 25 }), {
+      userId: "user-1",
+    });
     assert.equal(history.totalRecordedFlights, 25);
     assert.equal(history.flights.length + history.hiddenFlightCount, 25);
     assert.equal(
@@ -208,4 +210,19 @@ test("history keeps PRO access, free limits and counts without returning routes"
       ),
     );
   }
+});
+
+test("history reads a bounded window for busy pilots", async () => {
+  const flights = Array.from({ length: 250 }, (_, index) => ({
+    ...flight,
+    _id: `flight-${index}`,
+  }));
+  const history = await callHandler<{
+    flights: { id: string }[];
+    totalRecordedFlights: number;
+  }>(getFlightHistoryPage, mockContext(flights, "PRO", { totalFlights: 250 }), {
+    userId: "user-1",
+  });
+  assert.equal(history.flights.length, 200);
+  assert.equal(history.totalRecordedFlights, 250);
 });
